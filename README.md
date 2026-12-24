@@ -49,7 +49,7 @@ Graphify-GDScript delivers a complete 4-tier solution:
    - Fast AST extraction via `tree-sitter-gdscript` with robust fallback scanning.
    - Scene hierarchy (`.tscn`) and autoload singleton parser.
    - Community detection (Louvain) & God Node centrality analysis.
-   - Interactive dark-mode HTML visualizer (`graph.html`).
+   - Interactive dark-mode HTML visualizer (`graph.html`): hide communities smaller than *n* nodes, show a single community, and collision-free node labels (auto by zoom, hover, or selection).
 3. **AI Assistant Skill (`/graphify-gdscript`)**:
    - One command installs it into Claude Code, OpenAI Codex or Google Antigravity, with always-on rules (and a Claude Code hook) that send the assistant to the graph before it greps or reads raw `.gd` / `.tscn` files.
    - Constrains context answers strictly to a token budget (e.g. `--budget 1500`).

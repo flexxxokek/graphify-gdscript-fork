@@ -62,3 +62,45 @@ def test_labels_cannot_break_out_of_the_page(tmp_path):
 def test_banner_uses_the_measured_query_size(tmp_path):
     page = _render(tmp_path, _sample_graph(), stats={"estimated_raw_tokens": 896, "query_tokens": 751})
     assert "~751" in page and "16.2% SAVED" in page
+
+
+def test_community_filters_are_rendered_and_escaped(tmp_path):
+    graph = nx.DiGraph()
+    for nid in ("player", "enemy", "world", "hud"):
+        graph.add_node(nid, label=nid, kind="class")
+    communities = {0: ["player", "enemy", "world"], 1: ["hud"]}
+    labels = {0: "Combat & Core", 1: "<b>Tiny</b>"}
+    page = _render(tmp_path, graph, communities=communities, labels=labels)
+
+    # Controls: community select, min node threshold, label mode, reset/fit buttons.
+    assert 'id="communitySelect"' in page
+    assert 'id="minCommunitySize"' in page and 'min="1"' in page
+    assert 'id="labelMode"' in page
+    assert '<option value="auto" selected>' in page
+    assert 'id="resetFilters"' in page and 'id="fitView"' in page
+    assert 'id="filterSummary"' in page
+
+    # Options and list items are escaped, carry community metadata, and are sorted
+    # largest community first.
+    assert "All communities (4 nodes)" in page
+    assert "Combat &amp; Core (3 nodes)" in page
+    assert "&lt;b&gt;Tiny&lt;/b&gt; (1 nodes)" in page
+    assert '<option value="0">Combat &amp; Core (3 nodes)</option>' in page
+    assert '<option value="1">&lt;b&gt;Tiny&lt;/b&gt; (1 nodes)</option>' in page
+    assert 'data-community-id="0" data-size="3"' in page
+    assert 'data-community-id="1" data-size="1"' in page
+    assert page.index("Combat &amp; Core (3 nodes)") < page.index("&lt;b&gt;Tiny&lt;/b&gt; (1 nodes)")
+
+
+def test_edges_have_ids_and_labels_are_deferred(tmp_path):
+    page = _render(tmp_path, _sample_graph())
+    edges = json.loads(re.search(r"const edgesData = (.*);\n", page).group(1))
+    assert edges[0]["id"] == "e0"
+    # Edge labels and node labels are blank in the datasets; they are switched on
+    # by the hover/selection and collision-aware label code.
+    assert "label: ''" in page
+    assert "label: e.relation" not in page
+    assert "hoverEdge" in page and "hoverNode" in page
+    assert "selectNonOverlappingLabels" in page
+    assert "computeVisibleNodeIds" in page
+    assert "title: n.label" in page

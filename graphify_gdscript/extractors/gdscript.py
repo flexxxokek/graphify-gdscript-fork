@@ -90,7 +90,7 @@ def extract_gdscript(path: Path, root: Path | None = None) -> dict:
 
     def add_edge(src: str, tgt: str, relation: str, line: int,
                  confidence: str = "EXTRACTED", weight: float = 1.0,
-                 context: str | None = None) -> None:
+                 context: str | None = None, **extra) -> None:
         if not src or not tgt or src == tgt:
             return
         edge_data = {
@@ -104,6 +104,7 @@ def extract_gdscript(path: Path, root: Path | None = None) -> dict:
         }
         if context:
             edge_data["context"] = context
+        edge_data.update(extra)
         edges.append(edge_data)
 
     file_nid = make_id(str_path)
@@ -192,7 +193,8 @@ def extract_gdscript(path: Path, root: Path | None = None) -> dict:
                         sig_name = m.group(1)
                 if sig_name:
                     sig_nid = make_id(str_path, current_class_name, sig_name)
-                    add_node(sig_nid, f"{current_class_name}.{sig_name}", line_no, kind="signal", signal_name=sig_name)
+                    add_node(sig_nid, f"{current_class_name}.{sig_name}", line_no, kind="signal",
+                             signal_name=sig_name, owner_class=current_class_name)
                     add_edge(current_class_nid, sig_nid, "declares_signal", line_no)
 
             elif n.type == "variable_statement" or n.type == "const_statement":
@@ -225,7 +227,9 @@ def extract_gdscript(path: Path, root: Path | None = None) -> dict:
                 is_static = any(_read_text(c, source_bytes) == "static" for c in n.children)
                 
                 fn_nid = make_id(str_path, current_class_name, fn_name)
-                add_node(fn_nid, f"{current_class_name}.{fn_name}", line_no, kind="static_func" if is_static else "function", function_name=fn_name)
+                add_node(fn_nid, f"{current_class_name}.{fn_name}", line_no,
+                         kind="static_func" if is_static else "function",
+                         function_name=fn_name, owner_class=current_class_name)
                 add_edge(current_class_nid, fn_nid, "contains", line_no)
 
                 body = n.child_by_field_name("body")
@@ -262,34 +266,33 @@ def extract_gdscript(path: Path, root: Path | None = None) -> dict:
                 caller_nid = current_func_nid or current_class_nid
 
                 # Signal emission: X.emit(...) or emit_signal(...)
-                if ".emit(" in attr_txt or attr_txt.endswith(".emit"):
-                    # Extract target signal name
-                    parts = [p.strip() for p in attr_txt.split(".")]
-                    if len(parts) >= 2 and "emit" in parts[-1]:
-                        sig_emitter = parts[0]
-                        sig_target_name = parts[1] if len(parts) > 2 else parts[0]
-                        sig_nid = make_id("signal", sig_target_name)
-                        add_node(sig_nid, f"Signal:{sig_target_name}", line_no, kind="signal_ref")
-                        add_edge(caller_nid, sig_nid, "emits", line_no)
-                        
-                        if len(parts) > 2:
-                            # Autoload emitter e.g. EventBus.player_died.emit()
-                            auto_nid = make_id("autoload", sig_emitter)
-                            add_node(auto_nid, f"Autoload:{sig_emitter}", line_no, kind="autoload_ref")
-                            add_edge(caller_nid, auto_nid, "uses_autoload", line_no)
-                
+                m_emit = re.search(r'([A-Za-z_][A-Za-z0-9_]*)\.emit\s*\(', attr_txt)
+                m_connect = re.search(r'([A-Za-z_][A-Za-z0-9_]*)\.connect\s*\(', attr_txt)
+                if m_emit:
+                    sig_target_name = m_emit.group(1)
+                    receiver = attr_txt[:m_emit.start()].rstrip().rstrip(".").strip()
+                    sig_nid = make_id("signal", sig_target_name)
+                    add_node(sig_nid, f"Signal:{sig_target_name}", line_no, kind="signal_ref")
+                    add_edge(caller_nid, sig_nid, "emits", line_no, receiver=receiver)
+
+                    if receiver and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", receiver) and receiver != "self":
+                        # Autoload emitter e.g. EventBus.player_died.emit()
+                        auto_nid = make_id("autoload", receiver)
+                        add_node(auto_nid, f"Autoload:{receiver}", line_no, kind="autoload_ref")
+                        add_edge(caller_nid, auto_nid, "uses_autoload", line_no)
+
                 # Signal connection: X.connect(callback)
-                elif ".connect(" in attr_txt:
-                    parts = [p.strip() for p in attr_txt.split(".")]
-                    sig_name = parts[-2] if len(parts) >= 2 else "signal"
+                elif m_connect:
+                    sig_name = m_connect.group(1)
+                    receiver = attr_txt[:m_connect.start()].rstrip().rstrip(".").strip()
                     # Try to extract the callback name from arguments
-                    m = re.search(r'connect\(\s*([A-Za-z0-9_]+)\s*\)', attr_txt)
+                    m = re.search(r'connect\s*\(\s*([A-Za-z_][A-Za-z0-9_]*)\s*\)', attr_txt)
                     if m:
                         callback_name = m.group(1)
                         cb_nid = make_id(str_path, current_class_name, callback_name)
                         sig_nid = make_id("signal", sig_name)
                         add_node(sig_nid, f"Signal:{sig_name}", line_no, kind="signal_ref")
-                        add_edge(sig_nid, cb_nid, "connects_to", line_no)
+                        add_edge(sig_nid, cb_nid, "connects_to", line_no, receiver=receiver)
 
                 # General member call: Object.method()
                 else:
@@ -369,7 +372,8 @@ def _extract_gdscript_regex(source_text: str, path: Path, str_path: str, rel_pat
         if m_sig:
             sig_name = m_sig.group(1)
             sig_nid = make_id(str_path, class_name, sig_name)
-            add_node(sig_nid, f"{class_name}.{sig_name}", idx, kind="signal")
+            add_node(sig_nid, f"{class_name}.{sig_name}", idx, kind="signal",
+                     signal_name=sig_name, owner_class=class_name)
             add_edge(class_nid, sig_nid, "declares_signal", idx)
             continue
 
@@ -379,7 +383,9 @@ def _extract_gdscript_regex(source_text: str, path: Path, str_path: str, rel_pat
             is_static = bool(m_fn.group(1))
             fn_name = m_fn.group(2)
             curr_func_nid = make_id(str_path, class_name, fn_name)
-            add_node(curr_func_nid, f"{class_name}.{fn_name}", idx, kind="static_func" if is_static else "function")
+            add_node(curr_func_nid, f"{class_name}.{fn_name}", idx,
+                     kind="static_func" if is_static else "function",
+                     function_name=fn_name, owner_class=class_name)
             add_edge(class_nid, curr_func_nid, "contains", idx)
             continue
 

@@ -20,3 +20,15 @@ def test_token_reduction_query():
     assert res["reduction_percentage"] > 0.0
     assert res["tokens_saved"] > 0
     assert len(res["subgraph_nodes_count"]) if isinstance(res["subgraph_nodes_count"], list) else res["subgraph_nodes_count"] > 0
+
+
+def test_query_without_matches_says_so_instead_of_dumping_god_nodes():
+    demo_path = Path(__file__).parent.parent / "examples" / "demo_godot_project"
+    G = GodotGraphBuilder(demo_path).build()
+    engine = TokenReductionEngine(G, 10000)
+    res = engine.query("nonexistent_weapon_fired_signal", token_budget=500)
+    assert res["seed_nodes"] == []
+    assert res["subgraph_nodes_count"] == 0
+    assert "No matching graph nodes" in res["context"]
+    assert "nonexistent_weapon_fired_signal" in res["context"]
+    assert "Identified Relevant Components" not in res["context"]

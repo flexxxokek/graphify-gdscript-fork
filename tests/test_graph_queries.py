@@ -1,5 +1,6 @@
 from pathlib import Path
 
+import networkx as nx
 import pytest
 
 from graphify_gdscript.graph_builder import GodotGraphBuilder
@@ -33,6 +34,23 @@ def test_shortest_path_follows_signal_wiring(graph):
 
 def test_shortest_path_reports_unknown_symbols(graph):
     assert "No node matches `nope_xyz`" in shortest_path(graph, "nope_xyz", "Player")
+
+
+def test_shortest_path_does_not_route_through_test_files():
+    g = nx.DiGraph()
+    g.add_node("a", label="A", kind="class", source_file="scripts/a.gd")
+    g.add_node("b", label="B", kind="class", source_file="scripts/b.gd")
+    g.add_node("m", label="M", kind="class", source_file="scripts/m.gd")
+    g.add_node("test_shortcut", label="test_shortcut", kind="class", source_file="tests/test_shortcut.gd")
+    g.add_edge("a", "m", relation="calls")
+    g.add_edge("m", "b", relation="calls")
+    g.add_edge("a", "test_shortcut", relation="calls")
+    g.add_edge("test_shortcut", "b", relation="calls")
+
+    text = shortest_path(g, "A", "B")
+    assert "`A` -> `B`" in text
+    assert "`M`" in text
+    assert "test_shortcut" not in text
 
 
 def test_explain_lists_relations(graph):

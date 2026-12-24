@@ -35,8 +35,12 @@ class GodotGraphBuilder:
         # Cross-file registries
         self.classes_by_name: Dict[str, str] = {}         # class_name -> class_nid
         self.files_by_res_path: Dict[str, str] = {}       # res://... -> file_nid
+        self.source_path_by_res_path: Dict[str, str] = {}  # res://... -> absolute .gd path
         self.autoloads: Dict[str, dict] = {}              # name -> {path, nid}
         self.signals_by_name: Dict[str, List[str]] = {}   # signal_name -> [sig_nids]
+        self.signals_by_key: Dict[Tuple[str, str, str], List[str]] = {}  # (file, owner_class, sig_name) -> [nids]
+        self.signals_by_file: Dict[Tuple[str, str], List[str]] = {}      # (file, sig_name) -> [nids]
+        self.top_class_by_file: Dict[str, str] = {}       # .gd file -> top-level class name
         self.scenes_by_res_path: Dict[str, str] = {}      # res://... -> scene_nid
 
         # Token analysis
@@ -102,6 +106,7 @@ class GodotGraphBuilder:
             file_nid = make_id(str(gdf))
             self.files_by_res_path[res_path] = file_nid
             self.files_by_res_path[rel] = file_nid
+            self.source_path_by_res_path[res_path] = gdf.as_posix()
 
             # Count raw content
             try:
@@ -147,9 +152,17 @@ class GodotGraphBuilder:
             label = node.get("label", "")
             if kind == "class":
                 self.classes_by_name[label] = nid
+                src = node.get("source_file", "")
+                if src and "." not in label:
+                    self.top_class_by_file.setdefault(src, label)
             elif kind == "signal":
                 sig_name = node.get("signal_name") or label.split(".")[-1]
                 self.signals_by_name.setdefault(sig_name, []).append(nid)
+                owner_class = node.get("owner_class") or (label.rsplit(".", 1)[0] if "." in label else "")
+                src = node.get("source_file", "")
+                if owner_class:
+                    self.signals_by_key.setdefault((src, owner_class, sig_name), []).append(nid)
+                self.signals_by_file.setdefault((src, sig_name), []).append(nid)
 
         # 6. Cross-reference resolution
         self._resolve_cross_references()
@@ -238,21 +251,21 @@ class GodotGraphBuilder:
                             "weight": 1.5,
                         })
 
-            # Signal connections: link Signal:name to class signal declaration
-            if relation == "emits" or relation == "connects_to":
-                if tgt_node and tgt_node.get("kind") == "signal_ref":
-                    sig_name = tgt_node.get("label", "").replace("Signal:", "")
-                    if sig_name in self.signals_by_name:
-                        for real_sig_nid in self.signals_by_name[sig_name]:
-                            new_edges.append({
-                                "source": src if relation == "emits" else real_sig_nid,
-                                "target": real_sig_nid if relation == "emits" else tgt,
-                                "relation": relation,
-                                "confidence": "RESOLVED",
-                                "source_file": edge.get("source_file", ""),
-                                "source_location": edge.get("source_location", ""),
-                                "weight": 1.2,
-                            })
+            # Signal emissions: link Signal:name to the declaration the caller can
+            # actually reach. Signals with the same name in unrelated classes must
+            # not be wired to each other (that produced false trace/query edges).
+            if relation == "emits" and tgt_node and tgt_node.get("kind") == "signal_ref":
+                sig_name = tgt_node.get("label", "").replace("Signal:", "")
+                for real_sig_nid in self._resolve_emitted_signals(edge, src, sig_name):
+                    new_edges.append({
+                        "source": src,
+                        "target": real_sig_nid,
+                        "relation": relation,
+                        "confidence": "RESOLVED",
+                        "source_file": edge.get("source_file", ""),
+                        "source_location": edge.get("source_location", ""),
+                        "weight": 1.2,
+                    })
 
             # Extends resolution: if base class exists in project
             if relation == "extends":
@@ -271,6 +284,68 @@ class GodotGraphBuilder:
                         })
 
         self.edges.extend(new_edges)
+
+    def _node_owner_class(self, node: dict) -> str:
+        """Class name owning a function/signal node (for self-receiver resolution)."""
+        owner = node.get("owner_class")
+        if owner:
+            return str(owner)
+        label = str(node.get("label", ""))
+        if node.get("kind") in ("class", "inner_class"):
+            return label
+        return label.rsplit(".", 1)[0] if "." in label else ""
+
+    def _autoload_source_file(self, name: str) -> str:
+        info = self.autoloads.get(name)
+        if not info:
+            return ""
+        return self.source_path_by_res_path.get(info.get("path", ""), "")
+
+    def _lookup_signal(self, source_file: str, owner_class: str | None, sig_name: str) -> List[str]:
+        """Signals named ``sig_name`` declared in ``source_file``.
+
+        When ``owner_class`` is known, only that class's declaration matches. With no
+        owner (an autoload receiver addressed by singleton name) a file-wide lookup is
+        allowed only when unambiguous: one matching declaration, or declarations
+        narrowed to the file's top-level class.
+        """
+        if not source_file:
+            return []
+        if owner_class:
+            return list(self.signals_by_key.get((source_file, owner_class, sig_name), []))
+        hits = list(self.signals_by_file.get((source_file, sig_name), []))
+        if len(hits) <= 1:
+            return hits
+        top = self.top_class_by_file.get(source_file)
+        if top:
+            narrowed = [nid for nid in hits if self.nodes.get(nid, {}).get("owner_class") == top]
+            if narrowed:
+                return narrowed
+        return []
+
+    def _resolve_emitted_signals(self, edge: dict, src: str, sig_name: str) -> List[str]:
+        """Resolve one emit call to declaration node(s) it can actually target."""
+        src_node = self.nodes.get(src, {})
+        receiver = str(edge.get("receiver") or "").strip()
+
+        if not receiver or receiver == "self":
+            source_file = src_node.get("source_file") or edge.get("source_file", "")
+            return self._lookup_signal(source_file, self._node_owner_class(src_node), sig_name)
+
+        if receiver in self.autoloads:
+            return self._lookup_signal(self._autoload_source_file(receiver), None, sig_name)
+
+        if receiver in self.classes_by_name:
+            class_node = self.nodes.get(self.classes_by_name[receiver], {})
+            return self._lookup_signal(
+                class_node.get("source_file", ""),
+                class_node.get("label") or receiver,
+                sig_name,
+            )
+
+        # A member/expression receiver we cannot resolve: keep the generic
+        # Signal:<name> edge only rather than guessing across the whole project.
+        return []
 
     def to_dict(self) -> dict:
         """Export serialized graph structure."""

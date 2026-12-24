@@ -96,16 +96,24 @@ def shortest_path(graph: nx.DiGraph, source: str, target: str, root: Optional[Pa
     if missing:
         return "No node matches " + " or ".join(f"`{m}`" for m in missing) + "."
 
+    # Test files often call or extend production classes in ways that create
+    # misleading shortcuts (Main -> test -> Node -> Settings). Keep explicitly
+    # requested endpoints, but do not route through test-only helpers.
+    endpoints = set(sources) | set(targets)
+    walk = nx.DiGraph()
+    for nid, data in graph.nodes(data=True):
+        if nid in endpoints or not _is_test_file(data):
+            walk.add_node(nid)
+
     # Walk edges both ways, but make going against an edge cost more, so real call and
     # signal flow beats "both of these happen to use EventBus" when lengths tie.
     # (Built explicitly rather than with to_undirected(as_view=True), whose set-based
     # neighbour order made the choice between equal paths change with the hash seed.)
-    walk = nx.DiGraph()
-    walk.add_nodes_from(graph.nodes)
     for u, v in graph.edges:
-        walk.add_edge(u, v, cost=1.0)
+        if u in walk and v in walk:
+            walk.add_edge(u, v, cost=1.0)
     for u, v in graph.edges:
-        if not walk.has_edge(v, u):
+        if u in walk and v in walk and not walk.has_edge(v, u):
             walk.add_edge(v, u, cost=1.5)
 
     # Best-ranked pair that is connected at all, so "Player" means the Player class
@@ -131,6 +139,17 @@ def shortest_path(graph: nx.DiGraph, source: str, target: str, root: Optional[Pa
         where = _location(data, root)
         lines.append(f"- `{label(u)}` {arrow} `{label(v)}`" + (f" ({where})" if where else ""))
     return "\n".join(lines)
+
+
+def _is_test_file(data: dict) -> bool:
+    """True for nodes that live in a conventional test directory or test_*.gd file."""
+    source = str(data.get("source_file", "")).replace("\\", "/")
+    if not source:
+        return False
+    parts = [part for part in source.split("/") if part]
+    if any(part in ("test", "tests", "__tests__") for part in parts[:-1]):
+        return True
+    return bool(parts and parts[-1].startswith("test_"))
 
 
 def explain_node(graph: nx.DiGraph, term: str, root: Optional[Path] = None, max_edges: int = 25) -> str:
