@@ -153,6 +153,8 @@ The easiest way to register it is `graphify-gdscript <claude|codex|antigravity> 
 ```
 With no path, the server uses `$GRAPHIFY_GDSCRIPT_PROJECT`, then `$CLAUDE_PROJECT_DIR`, then the folder it was started in, and walks up to `project.godot`. Pass a path after `mcp` to pin one project. The graph is built in the background right after the client connects. Call `gdscript_rebuild_graph` after editing project files to refresh it.
 
+The stdio server exits when its stdin closes. Set `GRAPHIFY_GDSCRIPT_EXIT_WITH_PARENT=1` to also stop it when the launching process disappears (used by the DeepSeek Harness profile, where the server starts and stops with DSH).
+
 ### Hook into Upstream `graphifyy`
 ```bash
 graphify-gdscript patch-graphifyy

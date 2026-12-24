@@ -8,10 +8,12 @@ from __future__ import annotations
 
 import io
 import json
+import os
 import sys
 import threading
+import time
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 from graphify_gdscript.graph_builder import GodotGraphBuilder
 from graphify_gdscript.graph_queries import explain_node, shortest_path, trace_signal
@@ -92,6 +94,39 @@ TOOLS: List[Dict[str, Any]] = [
         "inputSchema": {"type": "object", "properties": {}},
     },
 ]
+
+
+PARENT_WATCHDOG_ENV = "GRAPHIFY_GDSCRIPT_EXIT_WITH_PARENT"
+
+
+def start_parent_watchdog(interval: float = 0.5,
+                          getppid: Optional[Callable[[], int]] = None,
+                          exit_fn: Optional[Callable[[int], None]] = None) -> Optional[threading.Thread]:
+    """Stop the stdio server if the process that launched it disappears.
+
+    MCP clients normally close stdin or send SIGTERM on shutdown, which already ends
+    the server loop. This watchdog is a second line of defence for restored desktop
+    sessions and crashed parents: when the parent pid changes the server exits
+    immediately instead of staying orphaned. It is opt-in via the environment
+    variable so standalone CLI runs without a supervisor keep their usual EOF behaviour.
+    """
+    if os.environ.get(PARENT_WATCHDOG_ENV, "").strip().lower() not in ("1", "true", "yes", "on"):
+        return None
+    parent_pid = (getppid or os.getppid)()
+    stop = exit_fn or os._exit
+
+    def _watch() -> None:
+        while True:
+            time.sleep(interval)
+            if (getppid or os.getppid)() != parent_pid:
+                print(f"[graphify-gdscript] parent process {parent_pid} exited; stopping MCP server",
+                      file=sys.stderr, flush=True)
+                stop(0)
+                return
+
+    thread = threading.Thread(target=_watch, name="graphify-parent-watchdog", daemon=True)
+    thread.start()
+    return thread
 
 
 class ToolError(Exception):
@@ -290,6 +325,7 @@ class GodotMCPServer:
 
     def run_stdio(self) -> None:
         """Run MCP stdio protocol loop (newline-delimited JSON-RPC over UTF-8)."""
+        start_parent_watchdog()
         stdin = sys.stdin.buffer if hasattr(sys.stdin, "buffer") else sys.stdin
         # Write raw UTF-8 bytes: no locale codec and no CRLF translation on Windows.
         self._out = sys.stdout.buffer if hasattr(sys.stdout, "buffer") else sys.stdout

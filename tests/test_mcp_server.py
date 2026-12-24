@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from graphify_gdscript.mcp_server import GodotMCPServer
+from graphify_gdscript.mcp_server import GodotMCPServer, PARENT_WATCHDOG_ENV, start_parent_watchdog
 
 DEMO = Path(__file__).resolve().parent.parent / "examples" / "demo_godot_project"
 
@@ -102,3 +102,27 @@ def test_stdio_session_does_not_hang():
     finally:
         proc.stdin.close()
         proc.wait(timeout=10)
+
+
+def test_parent_watchdog_is_opt_in(monkeypatch):
+    monkeypatch.delenv(PARENT_WATCHDOG_ENV, raising=False)
+    assert start_parent_watchdog(interval=0.01, getppid=lambda: 123, exit_fn=lambda code: None) is None
+
+
+def test_parent_watchdog_stops_when_parent_disappears(monkeypatch):
+    monkeypatch.setenv(PARENT_WATCHDOG_ENV, "1")
+    state = {"ppid": 4242}
+    codes = []
+    stopped = threading.Event()
+
+    def fake_exit(code):
+        codes.append(code)
+        stopped.set()
+
+    thread = start_parent_watchdog(interval=0.01, getppid=lambda: state["ppid"], exit_fn=fake_exit)
+    assert thread is not None and thread.daemon
+    state["ppid"] = 1  # Linux reparents an orphan to init; any changed ppid means gone.
+    assert stopped.wait(2), "watchdog did not notice the parent change"
+    thread.join(2)
+    assert not thread.is_alive()
+    assert codes == [0]
